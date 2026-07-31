@@ -179,10 +179,41 @@ export function createSandboxController(
   // `sandboxFrameAncestors` for how the embedder origins are derived.
   const SANDBOX_PROXY_CSP = sandboxFrameAncestors(allowedOrigins);
 
+  /**
+   * Placeholder array in static/sandbox_proxy.html. Replaced with the JSON
+   * of {@link allowedOrigins} so the proxy's client-side referrer check
+   * matches the server-side `frame-ancestors` / API origin allow-list —
+   * required for remote hosts (the static file historically only allowed
+   * http://localhost and http://127.0.0.1).
+   */
+  const EMBEDDER_ORIGINS_PLACEHOLDER =
+    '["__MCP_INSPECTOR_ALLOWED_EMBEDDER_ORIGINS_PLACEHOLDER__"]';
+
   let sandboxHtml: string;
   try {
     const sandboxHtmlPath = join(__dirname, "../static/sandbox_proxy.html");
-    sandboxHtml = readFileSync(sandboxHtmlPath, "utf-8");
+    const raw = readFileSync(sandboxHtmlPath, "utf-8");
+    // Only origins (scheme://host[:port]); drop anything that isn't a clean
+    // origin string so we never inject unescaped content into the script.
+    const embedderOrigins = (allowedOrigins ?? []).filter((o) => {
+      try {
+        return new URL(o).origin === o;
+      } catch {
+        return false;
+      }
+    });
+    if (!raw.includes(EMBEDDER_ORIGINS_PLACEHOLDER)) {
+      console.warn(
+        "sandbox_proxy.html missing embedder-origins placeholder; " +
+          "remote ALLOWED_ORIGINS will not be applied to the referrer check.",
+      );
+      sandboxHtml = raw;
+    } else {
+      sandboxHtml = raw.replace(
+        EMBEDDER_ORIGINS_PLACEHOLDER,
+        JSON.stringify(embedderOrigins),
+      );
+    }
   } catch (e) {
     sandboxHtml =
       "<!DOCTYPE html><html><body>Sandbox not loaded: " +

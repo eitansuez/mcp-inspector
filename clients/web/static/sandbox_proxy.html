@@ -64,8 +64,18 @@
         return allowList.join("; ");
       }
 
-      const ALLOWED_REFERRER_PATTERN =
-        /^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/;
+      // Embedder allow-list. Replaced at serve time by sandbox-controller with
+      // the same origins as ALLOWED_ORIGINS / frame-ancestors (JSON array of
+      // origin strings). The placeholder must stay a valid JS array so this
+      // file remains parseable if opened without injection. Keep the array
+      // literal on one line — the server does an exact string replace.
+      const ALLOWED_EMBEDDER_ORIGINS = ["__MCP_INSPECTOR_ALLOWED_EMBEDDER_ORIGINS_PLACEHOLDER__"];
+
+      // Loopback-only fallback when the list was not injected (or is empty) —
+      // matches the historical hard-coded check so local `file://` / unpatched
+      // static serving still works for localhost embeds.
+      const LOOPBACK_REFERRER_PATTERN =
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/;
 
       if (window.self === window.top) {
         throw new Error("This file is only to be used in an iframe sandbox.");
@@ -75,15 +85,40 @@
         throw new Error("No referrer, cannot validate embedding site.");
       }
 
-      if (!document.referrer.match(ALLOWED_REFERRER_PATTERN)) {
+      let referrerOrigin;
+      try {
+        referrerOrigin = new URL(document.referrer).origin;
+      } catch {
         throw new Error(
-          `Embedding domain not allowed in referrer ${document.referrer}. (Consider updating the validation logic to allow your domain.)`,
+          `Embedding domain not allowed in referrer ${document.referrer}. (Could not parse referrer as a URL.)`,
+        );
+      }
+
+      const injected =
+        ALLOWED_EMBEDDER_ORIGINS.length > 0 &&
+        !(
+          ALLOWED_EMBEDDER_ORIGINS.length === 1 &&
+          ALLOWED_EMBEDDER_ORIGINS[0] ===
+            "__MCP_INSPECTOR_ALLOWED_EMBEDDER_ORIGINS_PLACEHOLDER__"
+        );
+
+      const referrerAllowed = injected
+        ? ALLOWED_EMBEDDER_ORIGINS.includes(referrerOrigin)
+        : LOOPBACK_REFERRER_PATTERN.test(document.referrer);
+
+      if (!referrerAllowed) {
+        throw new Error(
+          `Embedding domain not allowed in referrer ${document.referrer}. ` +
+            (injected
+              ? `Allowed embedder origins: ${ALLOWED_EMBEDDER_ORIGINS.join(", ")}. ` +
+                `Set ALLOWED_ORIGINS to include this page's origin.`
+              : `(Consider updating the validation logic to allow your domain.)`),
         );
       }
 
       // Extract the expected host origin from the referrer for origin validation.
       // This is the origin we expect all parent messages to come from.
-      const EXPECTED_HOST_ORIGIN = new URL(document.referrer).origin;
+      const EXPECTED_HOST_ORIGIN = referrerOrigin;
 
       // The inner iframe is sandboxed without allow-same-origin, so its
       // document has an opaque origin and every postMessage from it arrives

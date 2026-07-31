@@ -143,9 +143,9 @@ describe("resolveAdvertisedSandboxUrl", () => {
   });
 
   it("uses the bind-derived URL when the env var is unset", () => {
-    expect(resolveAdvertisedSandboxUrl("localhost", 6275, {})).toBe(
-      "http://localhost:6275/sandbox",
-    );
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {}),
+    ).toBe("http://localhost:6275/sandbox");
   });
 
   it("prefers MCP_SANDBOX_FULL_ADDRESS when it is a usable http(s) URL", () => {
@@ -245,6 +245,30 @@ describe("createSandboxController", () => {
       const csp = res.headers.get("content-security-policy") ?? "";
       expect(csp).toBe(
         "frame-ancestors http://localhost:6274 http://127.0.0.1:6274",
+      );
+    } finally {
+      await controller.close();
+    }
+  });
+
+  it("injects allowedOrigins into the proxy HTML for the referrer check", async () => {
+    // sandbox_proxy.html used to hard-code localhost-only referrers; remote
+    // embeds (Instruqt, reverse proxy) need the same list as frame-ancestors.
+    const publicOrigin = "https://inspector-v2.server.example.instruqt.io";
+    const injected = JSON.stringify([publicOrigin, "http://localhost:6274"]);
+    const controller = createSandboxController({
+      port: 0,
+      allowedOrigins: [publicOrigin, "http://localhost:6274"],
+    });
+    try {
+      const { url } = await controller.start();
+      const res = await fetch(url);
+      const body = await res.text();
+      expect(body).toContain(`const ALLOWED_EMBEDDER_ORIGINS = ${injected};`);
+      // The serve-time placeholder array is gone; the string may still appear
+      // in the client-side "was this page injected?" fallback check.
+      expect(body).not.toContain(
+        '["__MCP_INSPECTOR_ALLOWED_EMBEDDER_ORIGINS_PLACEHOLDER__"]',
       );
     } finally {
       await controller.close();
