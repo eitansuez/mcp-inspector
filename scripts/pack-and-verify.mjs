@@ -163,11 +163,16 @@ if (maps.length > 0) {
 for (const required of [
   "clients/web/build/index.js",
   "clients/web/dist/index.html",
+  // MCP Apps sandbox proxy page — read at runtime from
+  // clients/web/build → ../static/sandbox_proxy.html (sandbox-controller.ts).
+  // Easy to omit from the packlist; without it /sandbox serves the ENOENT
+  // fallback HTML and the Apps tab never loads.
+  "clients/web/static/sandbox_proxy.html",
 ]) {
   if (!tarredPaths.includes(required)) {
     fail(
       `expected \`${required}\` in the published tarball but it is missing — ` +
-        `check the "files" field in clients/web/package.json`,
+        `check the "files" field in the root package.json`,
     );
   }
 }
