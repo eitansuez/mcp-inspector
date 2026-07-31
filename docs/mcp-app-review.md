@@ -177,7 +177,10 @@ Then open `http://127.0.0.1:6274/?MCP_INSPECTOR_API_TOKEN=$TOKEN` locally.
   A **non-loopback** forward target needs `ALLOWED_ORIGINS` set to that origin.
 - Forward `:6275` (`MCP_SANDBOX_PORT`) as well: the Apps tab renders widgets in
   an iframe served from that second origin; without it the App frame stays
-  blank.
+  blank. If the browser opens the Inspector at a **public** hostname (not a
+  loopback port-forward), set `MCP_SANDBOX_FULL_ADDRESS` to the public sandbox
+  URL (e.g. `https://…/sandbox`) so `GET /api/config` does not advertise
+  `http://localhost:6275/sandbox` — routing alone is not enough.
 - Forward the **same** local port number you bind on the remote — the browser
   sends `Origin: http://127.0.0.1:<local-port>` and the backend compares it to
   its own port.

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import {
   createSandboxController,
+  MCP_SANDBOX_FULL_ADDRESS_ENV,
+  resolveAdvertisedSandboxUrl,
   resolveSandboxPort,
   sandboxFrameAncestors,
 } from "../../../../server/sandbox-controller.js";
@@ -129,6 +131,70 @@ describe("resolveSandboxPort", () => {
   });
 });
 
+describe("resolveAdvertisedSandboxUrl", () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    warnSpy.mockRestore();
+  });
+
+  it("uses the bind-derived URL when the env var is unset", () => {
+    expect(resolveAdvertisedSandboxUrl("localhost", 6275, {})).toBe(
+      "http://localhost:6275/sandbox",
+    );
+  });
+
+  it("prefers MCP_SANDBOX_FULL_ADDRESS when it is a usable http(s) URL", () => {
+    const publicUrl = "https://inspector-sandbox.example.com/sandbox";
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {
+        [MCP_SANDBOX_FULL_ADDRESS_ENV]: publicUrl,
+      }),
+    ).toBe(publicUrl);
+  });
+
+  it("preserves the operator's spelling (path, default port, trailing slash)", () => {
+    // Do not rewrite via URL.href — operators paste gateway paths as-is.
+    const withSlash = "https://inspector-sandbox.example.com/sandbox/";
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {
+        [MCP_SANDBOX_FULL_ADDRESS_ENV]: withSlash,
+      }),
+    ).toBe(withSlash);
+  });
+
+  it("ignores empty / whitespace-only values", () => {
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {
+        [MCP_SANDBOX_FULL_ADDRESS_ENV]: "   ",
+      }),
+    ).toBe("http://localhost:6275/sandbox");
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it("warns and falls back when the value is not a usable http(s) URL", () => {
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {
+        [MCP_SANDBOX_FULL_ADDRESS_ENV]: "not a url",
+      }),
+    ).toBe("http://localhost:6275/sandbox");
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it("warns and falls back for non-http(s) schemes", () => {
+    expect(
+      resolveAdvertisedSandboxUrl("localhost", 6275, {
+        [MCP_SANDBOX_FULL_ADDRESS_ENV]: "ftp://example.com/sandbox",
+      }),
+    ).toBe("http://localhost:6275/sandbox");
+    expect(warnSpy).toHaveBeenCalled();
+  });
+});
+
 describe("createSandboxController", () => {
   it("starts on a dynamic port and serves /sandbox", async () => {
     const controller = createSandboxController({ port: 0 });
@@ -195,6 +261,31 @@ describe("createSandboxController", () => {
       expect(url).toBe(`http://localhost:${port}/sandbox`);
     } finally {
       await controller.close();
+    }
+  });
+
+  it("advertises MCP_SANDBOX_FULL_ADDRESS when set (public override)", async () => {
+    // Bind stays loopback; the browser-facing URL is the public gateway path.
+    // start().port remains the actual listen port even when the advertised URL
+    // has no explicit port (https default 443 → URL.port is "").
+    const prev = process.env[MCP_SANDBOX_FULL_ADDRESS_ENV];
+    const publicUrl = "https://inspector-sandbox.example.com/sandbox";
+    process.env[MCP_SANDBOX_FULL_ADDRESS_ENV] = publicUrl;
+    const controller = createSandboxController({ port: 0, host: "127.0.0.1" });
+    try {
+      const first = await controller.start();
+      expect(first.url).toBe(publicUrl);
+      expect(first.port).toBeGreaterThan(0);
+      expect(controller.getUrl()).toBe(publicUrl);
+      // Second start must return the listen port, not NaN from parsing the
+      // advertised https URL's empty default port.
+      const second = await controller.start();
+      expect(second.port).toBe(first.port);
+      expect(second.url).toBe(publicUrl);
+    } finally {
+      await controller.close();
+      if (prev === undefined) delete process.env[MCP_SANDBOX_FULL_ADDRESS_ENV];
+      else process.env[MCP_SANDBOX_FULL_ADDRESS_ENV] = prev;
     }
   });
 

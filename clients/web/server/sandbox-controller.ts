@@ -110,12 +110,62 @@ export function resolveSandboxPort(): number {
   return fromSandbox ?? parseListenPort(process.env.SERVER_PORT) ?? 0;
 }
 
+/**
+ * Env var for the **public** MCP Apps sandbox URL returned by `getUrl()` /
+ * `GET /api/config` (and printed in the banner). Independent of the process
+ * bind address — for reverse-proxy / container / lab setups where the browser
+ * cannot reach `http://localhost:<MCP_SANDBOX_PORT>/sandbox`.
+ *
+ * Example: `MCP_SANDBOX_FULL_ADDRESS=https://inspector-sandbox.example.com/sandbox`
+ *
+ * The process still **listens** on {@link resolveSandboxPort} / the controller
+ * `host`; this only overrides the advertised URL. Invalid values are warned and
+ * ignored (bind-derived default), matching `MCP_SANDBOX_PORT`.
+ */
+export const MCP_SANDBOX_FULL_ADDRESS_ENV = "MCP_SANDBOX_FULL_ADDRESS";
+
+/**
+ * Build the sandbox URL advertised to the browser. When
+ * {@link MCP_SANDBOX_FULL_ADDRESS_ENV} is a usable `http:`/`https:` URL, that
+ * value wins; otherwise the bind-derived `http://<host>:<port>/sandbox` form.
+ */
+export function resolveAdvertisedSandboxUrl(
+  urlHost: string,
+  actualPort: number,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const raw = env[MCP_SANDBOX_FULL_ADDRESS_ENV]?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.hostname
+      ) {
+        // Keep the operator's spelling (path, trailing slash, default ports)
+        // rather than `parsed.href`, which rewrites some forms.
+        return raw;
+      }
+      console.warn(
+        `Ignoring invalid ${MCP_SANDBOX_FULL_ADDRESS_ENV}="${raw}" (need an absolute http(s) URL with a host); falling back to bind-derived sandbox URL.`,
+      );
+    } catch {
+      console.warn(
+        `Ignoring invalid ${MCP_SANDBOX_FULL_ADDRESS_ENV}="${raw}" (need an absolute http(s) URL with a host); falling back to bind-derived sandbox URL.`,
+      );
+    }
+  }
+  return `http://${urlHost}:${actualPort}/sandbox`;
+}
+
 export function createSandboxController(
   options: SandboxControllerOptions,
 ): SandboxController {
   const { port, host = "localhost", allowedOrigins } = options;
   let server: Server | null = null;
   let sandboxUrl: string | null = null;
+  /** Actual TCP listen port (not the advertised URL's port, which may differ). */
+  let listenPort: number | null = null;
 
   // Defense-in-depth for the proxy page itself. Only `frame-ancestors` is set
   // here — fetch directives (`default-src`, `connect-src`, etc.) are
@@ -142,9 +192,8 @@ export function createSandboxController(
 
   return {
     async start(): Promise<{ port: number; url: string }> {
-      if (server && sandboxUrl) {
-        const p = parseInt(new URL(sandboxUrl).port, 10);
-        return { port: p, url: sandboxUrl };
+      if (server && sandboxUrl && listenPort !== null) {
+        return { port: listenPort, url: sandboxUrl };
       }
       return new Promise((resolve) => {
         // Guard so a `listen` error followed by a (theoretically possible)
@@ -190,6 +239,7 @@ export function createSandboxController(
           // attaching `/api/*`. `sandboxUrl` stays null, `getUrl()` keeps
           // returning null, and the banner omits the sandbox line.
           server = null;
+          listenPort = null;
           settle({ port: 0, url: "" });
         });
         server.listen(port, host, () => {
@@ -210,11 +260,16 @@ export function createSandboxController(
           // is reachable and its origin is allow-listed (matches the app banner).
           // (`isAllInterfacesHost` canonicalizes internally too, so passing the
           // pre-canonicalized host is belt-and-braces.)
+          //
+          // When MCP_SANDBOX_FULL_ADDRESS is set, that public URL is advertised
+          // instead (listen host/port unchanged) so reverse-proxy / container /
+          // lab hostnames work without rewriting /api/config at the gateway.
           const canonicalHost = canonicalUrlHost(host);
           const urlHost = isAllInterfacesHost(canonicalHost)
             ? "localhost"
             : canonicalHost;
-          sandboxUrl = `http://${urlHost}:${actualPort}/sandbox`;
+          listenPort = actualPort;
+          sandboxUrl = resolveAdvertisedSandboxUrl(urlHost, actualPort);
           settle({ port: actualPort, url: sandboxUrl });
         });
       });
@@ -226,6 +281,7 @@ export function createSandboxController(
         server!.close(() => {
           server = null;
           sandboxUrl = null;
+          listenPort = null;
           resolve();
         });
       });
